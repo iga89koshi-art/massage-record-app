@@ -146,6 +146,8 @@ function applyRoleToUi() {
     toggleHidden('schedule-staff-fixed-group', !staffDevice);
     const scheduleFixed = document.getElementById('schedule-staff-fixed');
     if (scheduleFixed) scheduleFixed.textContent = nameLabel;
+    // 予定の直し方（Notionへの案内）はオーナー用端末だけ
+    toggleHidden('schedule-edit-section', staffDevice);
 
     toggleHidden('view-staff-note', !staffDevice);
 
@@ -1758,6 +1760,13 @@ function setupScheduleScreen() {
     document.getElementById('btn-refresh-schedule').addEventListener('click', refreshVisitPlans);
     document.getElementById('btn-back-schedule').addEventListener('click', () => {
         showScreen('home');
+    });
+    // 予定の直し方（Notionの訪問予定データベースへの案内）を開け閉めする
+    document.getElementById('btn-schedule-edit').addEventListener('click', () => {
+        const panel = document.getElementById('schedule-edit-panel');
+        const opened = panel.classList.toggle('hidden');
+        document.getElementById('btn-schedule-edit').textContent = opened ? '✏️ 予定を直す' : '✏️ 予定の直し方を閉じる';
+        if (!opened) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
 }
 

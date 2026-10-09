@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" href="./icons/icon-192.png">
     <link rel="apple-touch-icon" href="./icons/icon-192.png">
     <!-- スタイルシート -->
-    <link rel="stylesheet" href="./styles/main.css?v=29">
+    <link rel="stylesheet" href="./styles/main.css?v=30">
 </head>
 
 <body>
@@ -226,6 +226,41 @@
                 <button type="button" id="btn-refresh-schedule" class="btn btn-info">最新に更新</button>
                 <button type="button" id="btn-back-schedule" class="btn btn-secondary">戻る</button>
             </div>
+
+            <!-- 予定の直し方（オーナー用端末だけ）。予定の正本はNotionの訪問予定データベース -->
+            <section id="schedule-edit-section" class="section schedule-edit-section">
+                <button type="button" id="btn-schedule-edit" class="btn btn-secondary btn-block">✏️ 予定を直す</button>
+                <div id="schedule-edit-panel" class="schedule-edit-panel hidden">
+                    <p class="section-note">
+                        予定は Notion の「訪問予定データベース」に入っています。
+                        1行が1コマ（患者・曜日・開始時刻・施術担当者）です。
+                    </p>
+                    <a id="link-schedule-notion-staff" class="btn btn-primary btn-block"
+                        href="https://www.notion.so/a173e3016633494394b1da2139b13be6?v=3f40b49b5f3481ffa06b000cbd5dcd8f"
+                        target="_blank" rel="noopener">担当者別の予定表を開く（Notion）</a>
+                    <a id="link-schedule-notion-day" class="btn btn-secondary btn-block"
+                        href="https://www.notion.so/a173e3016633494394b1da2139b13be6?v=3f40b49b5f3481aaae59000c2dfb17d8"
+                        target="_blank" rel="noopener">曜日別の予定表を開く（Notion）</a>
+                    <div class="schedule-edit-howto">
+                        <p><b>直し方（例：大袋さんを 月曜 15:00 → 木曜 17:00 にする）</b></p>
+                        <ol>
+                            <li>上のボタンで予定表を開く</li>
+                            <li>「大袋 梅子」の行を探して、<b>曜日</b>の欄を押す → 「木」を選ぶ</li>
+                            <li><b>開始時刻</b>の欄を押す → 「17:00」に書き直す（半角、09:40 の形）</li>
+                            <li>行の名前（例「月 15:00 大袋 梅子」）も、見た目を合わせたければ書き直す（アプリは曜日と開始時刻の欄を見るので、名前は直さなくても反映されます）</li>
+                        </ol>
+                        <p><b>担当を変える</b>：<b>施術担当者</b>の欄を押して名前を選び直す。</p>
+                        <p><b>週2回にする・新しい患者を入れる</b>：表のいちばん下の「＋ 新規」で行を足し、患者・曜日・開始時刻・施術担当者を入れる。</p>
+                        <p><b>やめる</b>：行を消さず、<b>非継続</b>にチェックを入れる（スケジュールから消えます）。</p>
+                        <p class="schedule-edit-reflect">
+                            <b>反映のタイミング</b>：保存した瞬間に Notion 側は変わります。
+                            アプリは、スケジュール画面を開き直すか「最新に更新」を押したときに取り直すので、
+                            直したらこの画面に戻って「最新に更新」を押してください（数秒で反映）。
+                            スタッフの端末も、次にスケジュール画面を開いたときに新しい予定になります。
+                        </p>
+                    </div>
+                </div>
+            </section>
         </div>
     </div>
 
@@ -564,12 +599,12 @@
     </div>
 
     <!-- JavaScript -->
-    <script src="./js/utils.js?v=29"></script>
-    <script src="./js/storage.js?v=29"></script>
-    <script src="./js/config-share.js?v=29"></script>
-    <script src="./js/api.js?v=29"></script>
-    <script src="./js/ui.js?v=29"></script>
-    <script src="./js/app.js?v=29"></script>
+    <script src="./js/utils.js?v=30"></script>
+    <script src="./js/storage.js?v=30"></script>
+    <script src="./js/config-share.js?v=30"></script>
+    <script src="./js/api.js?v=30"></script>
+    <script src="./js/ui.js?v=30"></script>
+    <script src="./js/app.js?v=30"></script>
 </body>
 
 </html>

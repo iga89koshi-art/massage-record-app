@@ -1753,3 +1753,56 @@ tbody tr:hover {
 .instruction-status.is-done {
     color: var(--secondary-color);
 }
+
+/* 予定の直し方（スケジュール画面・オーナー用端末だけ） */
+.schedule-edit-section {
+    margin-top: var(--spacing-xl);
+    padding-top: var(--spacing-md);
+    border-top: 1px solid var(--border-color);
+}
+
+.btn-block {
+    display: block;
+    width: 100%;
+    text-align: center;
+    text-decoration: none;
+    box-sizing: border-box;
+}
+
+.schedule-edit-panel {
+    margin-top: var(--spacing-md);
+}
+
+.schedule-edit-panel .btn-block + .btn-block {
+    margin-top: var(--spacing-sm);
+}
+
+.schedule-edit-howto {
+    margin-top: var(--spacing-md);
+    padding: var(--spacing-md);
+    border-radius: var(--radius-md);
+    background: var(--bg-color);
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--text-primary);
+}
+
+.schedule-edit-howto p {
+    margin: 0 0 var(--spacing-sm);
+}
+
+.schedule-edit-howto ol {
+    margin: 0 0 var(--spacing-sm);
+    padding-left: 1.4em;
+}
+
+.schedule-edit-howto li {
+    margin-bottom: 4px;
+}
+
+.schedule-edit-reflect {
+    padding: var(--spacing-sm) var(--spacing-md);
+    border-radius: var(--radius-md);
+    background: #FFF3E0;
+    color: #8A4B08;
+}
