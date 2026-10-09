@@ -1,16 +1,16 @@
-const CACHE_NAME = 'massage-record-v32';
+const CACHE_NAME = 'massage-record-v33';
 // index.html が読み込むバージョン付きURLと一致させること（ズレると
 // インストール時のプリキャッシュがオフライン時に一致しなくなる）
 const urlsToCache = [
     './',
     './index.html',
-    './styles/main.css?v=29',
-    './js/utils.js?v=29',
-    './js/storage.js?v=29',
-    './js/config-share.js?v=29',
-    './js/api.js?v=29',
-    './js/ui.js?v=29',
-    './js/app.js?v=29',
+    './styles/main.css?v=30',
+    './js/utils.js?v=30',
+    './js/storage.js?v=30',
+    './js/config-share.js?v=30',
+    './js/api.js?v=30',
+    './js/ui.js?v=30',
+    './js/app.js?v=30',
     './manifest.json',
     './icons/icon-192.png',
     './icons/icon-512.png'
