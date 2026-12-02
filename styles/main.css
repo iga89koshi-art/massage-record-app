@@ -532,6 +532,37 @@ tbody tr:hover {
     background: var(--bg-color);
 }
 
+/* 記録閲覧：お休み・振替の行。メモが空の施術記録と見分けるための札と色 */
+.records-table tbody tr.record-absent,
+.records-table tbody tr.record-absent:hover {
+    background: #FFF3E0;
+}
+
+.record-absent-badge {
+    display: block;
+    width: fit-content;
+    margin-top: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    background: #E65100;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.record-absent-reason {
+    display: block;
+    color: #8A4B08;
+    font-weight: 600;
+}
+
+.record-absent-memo {
+    display: block;
+    margin-top: 2px;
+}
+
 /* 設定セクション */
 .settings-section {
     background: var(--surface-color);

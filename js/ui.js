@@ -2405,11 +2405,43 @@ function displayTreatmentRecords(records, staffFilter) {
     records.sort((a, b) => b.date.localeCompare(a.date));
 
     records.forEach(record => {
+        // お休み・振替の行は、メモが空の施術記録と見分けがつくように
+        // 日付のすぐ下に「お休み」の札を出し、メモ欄にも区分と理由を書く。
+        // 日付は左端の列なので、表が横に流れても必ず見える。
+        const isAbsent = record.status === TREATMENT_STATUS_ABSENT;
+
         const row = tbody.insertRow();
-        row.insertCell(0).textContent = record.date;
+        const dateCell = row.insertCell(0);
+        dateCell.textContent = record.date;
         row.insertCell(1).textContent = record.patientName;
         row.insertCell(2).textContent = record.staff;
-        row.insertCell(3).textContent = record.memo || '';
+        const memoCell = row.insertCell(3);
+
+        if (!isAbsent) {
+            memoCell.textContent = record.memo || '';
+            return;
+        }
+
+        row.classList.add('record-absent');
+
+        const badge = document.createElement('span');
+        badge.className = 'record-absent-badge';
+        badge.textContent = 'お休み';
+        dateCell.appendChild(badge);
+
+        const reason = document.createElement('span');
+        reason.className = 'record-absent-reason';
+        reason.textContent = record.absenceReason
+            ? `${TREATMENT_STATUS_ABSENT}（${record.absenceReason}）`
+            : TREATMENT_STATUS_ABSENT;
+        memoCell.appendChild(reason);
+
+        if (record.memo) {
+            const memo = document.createElement('span');
+            memo.className = 'record-absent-memo';
+            memo.textContent = record.memo;
+            memoCell.appendChild(memo);
+        }
     });
 }
 
