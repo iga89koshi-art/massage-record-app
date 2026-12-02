@@ -361,6 +361,126 @@ function initTreatmentScreen() {
 
     // 一時保存に他人の名前が入っていても、スタッフ用端末では自分に戻す
     applyFixedTreatmentStaff();
+
+    // 患者リストと訪問予定を裏で取り直す。
+    // この画面は控え（キャッシュ）しか見ていなかったため、後から足された患者が
+    // 選べず、「患者リストに一致する名前がありません」で記録できなかった（2026-12-02）
+    refreshTreatmentMastersInBackground(false);
+}
+
+// 記録入力画面のための取り直し。開くたびに毎回は通信しない（数分に1回まで）
+const TREATMENT_MASTER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+let treatmentMastersRefreshedAt = 0;
+let treatmentMastersRefreshing = null;
+
+/**
+ * 患者リスト→訪問予定の順に裏で取り直し、取れたら入力中のカードの
+ * 患者の選択肢を作り直す。失敗したら控えのまま（黙って諦める）。
+ * @param {boolean} force - true なら間隔に関係なく取り直す
+ */
+function refreshTreatmentMastersInBackground(force) {
+    if (!navigator.onLine) return Promise.resolve(false);
+    if (treatmentMastersRefreshing) return treatmentMastersRefreshing;
+    if (!force && Date.now() - treatmentMastersRefreshedAt < TREATMENT_MASTER_REFRESH_INTERVAL_MS) {
+        return Promise.resolve(false);
+    }
+
+    treatmentMastersRefreshing = (async () => {
+        let refreshed = false;
+
+        // 訪問予定は患者の名前を患者リストから引くので、患者リストを先に取る
+        try {
+            if (getNotionPatientDb()) {
+                await fetchPatientsFromNotion();
+                refreshed = true;
+            }
+        } catch (error) {
+            console.warn('Background refresh of patients failed:', error);
+        }
+
+        try {
+            if (getNotionVisitPlanDb()) {
+                await fetchVisitPlansFromNotion();
+                saveVisitPlansFetchedAt(getTimestamp());
+                refreshed = true;
+            }
+        } catch (error) {
+            console.warn('Background refresh of visit plans failed:', error);
+        }
+
+        if (refreshed) {
+            treatmentMastersRefreshedAt = Date.now();
+            refreshTreatmentPatientSelects();
+        }
+        return refreshed;
+    })();
+
+    const done = () => { treatmentMastersRefreshing = null; };
+    treatmentMastersRefreshing.then(done, done);
+    return treatmentMastersRefreshing;
+}
+
+/**
+ * 入力中のカードの患者プルダウンを、今の患者リストで作り直す。
+ * 選んである患者と入力内容はそのまま残す。
+ * 予定から読み込んだときに一致しなかった名前は、ここで照合し直す。
+ * @returns {number} 照合し直して一致した件数
+ */
+function refreshTreatmentPatientSelects() {
+    let rematched = 0;
+
+    document.querySelectorAll('#treatment-batch-list .batch-entry').forEach(entry => {
+        const select = entry.querySelector('.entry-patient');
+        if (!select) return;
+
+        const current = select.value;
+        select.innerHTML = createPatientSelectHtml(current);
+
+        // 選んであった患者が新しい一覧に無くても、入力中の選択は消さない
+        if (current && select.value !== current) {
+            const option = document.createElement('option');
+            option.value = current;
+            option.textContent = current;
+            select.appendChild(option);
+            select.value = current;
+        }
+
+        const rawName = entry.dataset.unmatchedName || '';
+        if (!current && rawName) {
+            const matched = findPatientByName(rawName);
+            const selectable = matched && Array.prototype.some.call(
+                select.options, option => option.value === matched);
+
+            if (selectable) {
+                select.value = matched;
+                delete entry.dataset.unmatchedName;
+
+                const hint = entry.querySelector('.entry-unmatched-hint');
+                if (hint) hint.remove();
+
+                // 患者が決まったので、基本施術のチェックと前回の記録も合わせる
+                applyPatientBaseTreatmentById(entry.id);
+                updateOperationSummary(entry);
+                refreshLastRecordBlock(entry);
+                rematched++;
+            }
+        }
+    });
+
+    if (rematched > 0) {
+        autoSaveTreatmentDraft();
+        showToast(`患者リストを取り直して、${rematched}件の患者が一致しました`, 3000);
+    }
+
+    return rematched;
+}
+
+/**
+ * 予定から読み込んだ名前が患者リストに無かったとき、
+ * 患者リストを取り直してもう一度照合する。
+ */
+function retryUnmatchedPatientsAfterRefresh() {
+    refreshTreatmentMastersInBackground(true);
 }
 
 /**
@@ -495,16 +615,15 @@ function addTreatmentEntry(patient, memo, time, options) {
     }
 
     // 患者リストと一致しなかった場合、元の表記を出して手動で選べるようにする
-    const notes = [];
+    // 一致しなかった注意書きは、後で照合し直して一致したら消せるよう別の枠にする
+    let hintHtml = '';
     if (opts.unmatchedName) {
-        notes.push(`予定の記載：${escapeHtml(opts.unmatchedName)}<br>患者リストに一致する名前がありません。選び直してください`);
+        hintHtml += `<div class="entry-hint entry-unmatched-hint">予定の記載：${escapeHtml(opts.unmatchedName)}`
+            + '<br>患者リストに一致する名前がありません。選び直してください</div>';
     }
     if (opts.note) {
-        notes.push(`備考：${escapeHtml(opts.note)}`);
+        hintHtml += `<div class="entry-hint">備考：${escapeHtml(opts.note)}</div>`;
     }
-    const hintHtml = notes.length
-        ? `<div class="entry-hint">${notes.join('<br>')}</div>`
-        : '';
 
     // 部位・施術内容の初期チェック。
     // 一時保存からの復元ならその状態を、それ以外は患者DBの基本施術を使う。
@@ -518,6 +637,7 @@ function addTreatmentEntry(patient, memo, time, options) {
     const entry = document.createElement('div');
     entry.className = 'batch-entry';
     entry.id = entryId;
+    if (opts.unmatchedName) entry.dataset.unmatchedName = opts.unmatchedName;
     entry.innerHTML = `
         <div class="batch-entry-header">
             <span class="batch-entry-number">${headerText}</span>
@@ -861,6 +981,8 @@ async function saveBatchTreatment() {
     // その場合は施術記録シートにだけ保存し、施術録シートには書かない。
     const items = [];
     let hasError = false;
+    // タイムスタンプは記録1件ごとに必ず違う値にする（サーバーが送り直しを見分ける目印）
+    const batchTime = Date.now();
     entryEls.forEach((entry, index) => {
         const patient = entry.querySelector('.entry-patient').value;
         const memo = entry.querySelector('.entry-memo').value;
@@ -897,7 +1019,7 @@ async function saveBatchTreatment() {
             return;
         }
 
-        const timestamp = getTimestamp();
+        const timestamp = new Date(batchTime + index).toISOString();
 
         items.push({
             el: entry,
@@ -929,52 +1051,76 @@ async function saveBatchTreatment() {
 
     if (hasError) return;
 
+    // 保存中にもう一度押されても二重に送らない
+    if (isSavingTreatmentBatch) return;
+    isSavingTreatmentBatch = true;
+
+    let offlineCount = 0;
+    let successCount = 0;
+    let failCount = 0;
+    const savedOperations = [];
+
     try {
-        showLoading(`${items.length}件を保存中...`);
+        // 1件ずつ順番に送る。
+        // 以前は全件を同時に送っていたが、同時に届いた書き込みがサーバー側で消え、
+        // 画面は「保存しました」なのにシートに行が無い、ということが起きていた
+        // （2026-12-02 実データで確認）。
+        // 施術録も、施術記録のすぐ後に続けて送り、終わるまで「保存しました」を出さない
+        // （以前は裏で送っていたので、表示を見てすぐアプリを閉じると施術録だけ欠けた）。
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            showLoading(items.length > 1
+                ? `${items.length}件中${i + 1}件目を保存中...`
+                : '保存中...');
 
-        // 個別に送信し、失敗した記録だけを画面に残す
-        // （Promise.allだと1件でも失敗すると全体が失敗扱いになり、
-        //   再送信時に成功済みの記録まで二重送信されてしまうため）
-        const outcomes = await Promise.allSettled(
-            items.map(item => saveTreatmentRecord(item.record))
-        );
+            let kept = false;
 
-        let offlineCount = 0;
-        let successCount = 0;
-        let failCount = 0;
-        const savedItems = [];
-
-        outcomes.forEach((outcome, i) => {
-            if (outcome.status === 'fulfilled') {
-                if (outcome.value.offline) {
-                    offlineCount++;
-                } else {
-                    successCount++;
-                }
-                savedItems.push(items[i]);
-                items[i].el.remove();
-            } else {
+            try {
+                const result = await saveTreatmentRecord(item.record);
+                if (result && result.offline) kept = true;
+            } catch (error) {
                 failCount++;
-                console.error('Save failed for entry', items[i].record, outcome.reason);
+                console.error('Save failed for entry', item.record, error);
+                markEntrySaveError(item.el, error);
+                continue;
             }
-        });
+
+            if (item.operationRecord) {
+                try {
+                    // 送れなかったときは saveOperationRecord が端末に預ける
+                    const result = await saveOperationRecord(item.operationRecord);
+                    if (result && result.offline) kept = true;
+                    savedOperations.push(item.operationRecord);
+                } catch (error) {
+                    // 端末にも預けられなかった（ほぼ起きない）。黙って流さない
+                    console.error('Save operation record failed:', item.operationRecord, error);
+                    showError(`${item.operationRecord.patientName} の施術録を保存できませんでした。`
+                        + 'この画面を院長に見せてください');
+                }
+            }
+
+            if (kept) {
+                offlineCount++;
+            } else {
+                successCount++;
+            }
+
+            // 保存できた分は、その場で画面と一時保存から外す
+            // （途中でアプリが閉じても、開き直したときに保存済みの分が戻ってこないように）
+            item.el.remove();
+            autoSaveTreatmentDraft();
+        }
 
         hideLoading();
 
         if (failCount > 0) {
-            showError(`${failCount}件の保存に失敗しました。内容を確認して「まとめて保存」を再度押してください`);
-        }
-
-        if (offlineCount > 0) {
-            showToast(`${offlineCount}件を一時保存しました（電波の良い場所で自動送信されます）`, 3500);
-        } else if (successCount > 0 && failCount === 0) {
+            showError(`${failCount}件を保存できませんでした。赤い注意書きを確認して「まとめて保存」を再度押してください`);
+        } else if (offlineCount > 0) {
+            showToast(`${offlineCount}件を端末に預かりました（電波の良い場所で自動送信されます。`
+                + 'ホームの「未送信」が0になれば送信済みです）', 4500);
+        } else if (successCount > 0) {
             showToast(`${successCount}件を保存しました`, 2000);
         }
-
-        // 施術録シートと患者DBの更新。
-        // 施術記録は既に保存できているので、ここが失敗しても
-        // 保存結果には影響させず、待たずに裏で流す。
-        saveOperationsInBackground(savedItems);
 
         renumberEntries('treatment-batch-list');
 
@@ -994,42 +1140,61 @@ async function saveBatchTreatment() {
             autoSaveTreatmentDraft();
         }
 
+        // 患者DBの基本施術（次回の既定値）の更新。記録そのものではないので裏で流す
+        updatePatientBasesInBackground(savedOperations);
+
     } catch (error) {
         hideLoading();
         console.error('Batch save failed:', error);
         showError('保存に失敗しました');
+    } finally {
+        isSavingTreatmentBatch = false;
     }
 }
 
+// 「まとめて保存」の処理中かどうか（二重押しで同じ記録を2回送らないため）
+let isSavingTreatmentBatch = false;
+
 /**
- * 施術記録の保存に成功した分について、施術録シートへの保存と
- * 患者DBの基本施術の更新をまとめて行う。
- *
- * 施術記録（毎日使う本番機能）を守るため、ここでの失敗は
- * 画面に出さずコンソールに残すだけにする。
- * 部位・施術内容が未選択の記録は operationRecord が null なので書き込まない。
+ * 保存できなかったカードに、消えない注意書きを付ける。
+ * エラーは3秒で消える表示だけだったので、見逃すと「保存できた」と思ったまま
+ * 画面を離れてしまっていた。
  */
-function saveOperationsInBackground(savedItems) {
-    const failed = [];
+function markEntrySaveError(entry, error) {
+    if (!entry) return;
 
-    const jobs = savedItems.map(item => {
-        if (!item.operationRecord) return Promise.resolve();
+    let box = entry.querySelector('.entry-save-error');
+    if (!box) {
+        box = document.createElement('div');
+        box.className = 'entry-hint entry-save-error';
+        box.style.color = '#c62828';
+        const header = entry.querySelector('.batch-entry-header');
+        if (header && header.nextSibling) {
+            entry.insertBefore(box, header.nextSibling);
+        } else {
+            entry.appendChild(box);
+        }
+    }
 
-        return saveOperationRecord(item.operationRecord)
-            .then(() => syncPatientBaseTreatment(item.operationRecord))
-            .catch(error => {
-                console.warn('Save operation record failed:', item.operationRecord.patientName, error);
-                failed.push(item.operationRecord.patientName);
-            });
-    });
+    let reason = (error && error.message) ? String(error.message) : '原因不明のエラー';
+    if (reason === 'unauthorized') {
+        reason = 'この端末の合言葉がサーバーと合っていません（院長に伝えてください）';
+    }
 
-    // 施術録は療養費の裏付けなので、書けなかったことを黙って流さない。
-    // 施術記録そのものは保存できているため、保存自体は成功扱いのままにする
-    Promise.all(jobs).then(() => {
-        if (failed.length === 0) return;
-        showError(`${failed.join('、')} の施術録を保存できませんでした。`
-            + '電波の良い場所で、その患者の記録をもう一度入力して保存してください');
-    });
+    box.textContent = `この記録はまだ保存できていません（${reason}）。`
+        + 'もう一度「まとめて保存」を押してください';
+}
+
+/**
+ * 保存した内容が患者DBの基本施術と違っていたら、次回の既定値として書き戻す。
+ * 記録の保存とは切り離した「おまけ」なので、待たずに裏で流し、失敗しても知らせない
+ * （syncPatientBaseTreatment の中で握りつぶしている）。
+ */
+function updatePatientBasesInBackground(operationRecords) {
+    (operationRecords || []).reduce(
+        (chain, record) => chain.then(() => syncPatientBaseTreatment(record)),
+        Promise.resolve()
+    );
 }
 
 /**
@@ -1160,6 +1325,8 @@ async function loadScheduleTreatment() {
 
         if (unmatchedCount > 0) {
             showToast(`${addedCount}件追加（うち${unmatchedCount}件は患者を選び直してください）`, 4000);
+            // 患者リストの控えが古いだけかもしれないので、取り直して照合し直す
+            retryUnmatchedPatientsAfterRefresh();
         } else {
             showToast(`${addedCount}件のスケジュールを追加しました`, 2000);
         }
@@ -1748,6 +1915,8 @@ function openScheduleEntry(index) {
 
     if (unmatchedCount > 0) {
         showToast('患者リストに一致する名前がありません。選び直してください', 4000);
+        // 患者リストの控えが古いだけかもしれないので、取り直して照合し直す
+        retryUnmatchedPatientsAfterRefresh();
     }
 }
 

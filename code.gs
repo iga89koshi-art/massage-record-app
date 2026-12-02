@@ -214,38 +214,117 @@ function ensureTreatmentColumns_(sheet) {
 }
 
 /**
+ * シートへの書き込みを1本ずつに並べる。
+ *
+ * このWebアプリは同時に何本も実行されうる（1台が数件まとめて送る／2人が同時に保存する）。
+ * 順番待ちが無いと、同時に届いた書き込みの一部がシートに残らないことがあった
+ * （2026-12-02 実データで確認。まとめて保存した131件のうち施術記録9行・施術録16行が欠け、
+ *   アプリには「保存しました」と返っていた）。
+ * 書き込む処理は必ずこの関数を通すこと。
+ *
+ * 30秒待っても順番が来なければ例外になる。呼び出し側の catch で
+ * { success: false } が返り、アプリは記録を端末に残して送り直す。
+ */
+function withWriteLock_(work) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const result = work();
+    // ロックを離す前に、書き込みを確実にシートへ反映させる
+    SpreadsheetApp.flush();
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * 同じ記録が既にシートにあるか。
+ *
+ * アプリは電波が悪いと同じ記録を送り直す。1回目が実は届いていた場合に
+ * 同じ行が2つできていた（実データで4組）。送り直しを安全にするため、
+ * 既にある記録は書かずに「保存済み」と返す。
+ *
+ * 「同じ」とみなすのは、タイムスタンプ（アプリが保存ボタンを押した瞬間に付ける）と
+ * 患者名に加えて、中身（メモや部位）まで一致する行だけ。
+ * 少しでも違えば別の記録として書く（消すより二重のほうがまし、という側に倒す）。
+ * タイムスタンプが無い保存は調べない。
+ *
+ * @param {number} timestampColumn - タイムスタンプの列（1始まり）
+ * @param {Array} expected - [[列番号(1始まり), 期待する値], ...]
+ */
+function hasSameRecord_(sheet, timestampColumn, timestamp, expected) {
+  const stamp = String(timestamp || '').trim();
+  if (!stamp) return false;
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return false;
+
+  let width = timestampColumn;
+  expected.forEach(function (pair) { width = Math.max(width, pair[0]); });
+
+  const rows = sheet.getRange(2, 1, lastRow - 1, width).getValues();
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (String(row[timestampColumn - 1]).trim() !== stamp) continue;
+
+    const same = expected.every(function (pair) {
+      return String(row[pair[0] - 1]).trim() === String(pair[1] || '').trim();
+    });
+    if (same) return true;
+  }
+  return false;
+}
+
+// 施術記録シートの列位置（1始まり）。initializeSpreadsheet のヘッダーと同じ並び
+const TREATMENT_NAME_COLUMN = 3;
+const TREATMENT_MEMO_COLUMN = 5;
+const TREATMENT_TIMESTAMP_COLUMN = 6;
+
+/**
  * 施術記録を保存
  */
 function saveTreatmentRecord(data) {
   try {
-    const sheet = getSpreadsheet().getSheetByName(SHEET_NAMES.TREATMENT);
-    
-    if (!sheet) {
-      throw new Error('施術記録シートが見つかりません');
-    }
+    return withWriteLock_(function () {
+      const sheet = getSpreadsheet().getSheetByName(SHEET_NAMES.TREATMENT);
 
-    ensureTreatmentColumns_(sheet);
+      if (!sheet) {
+        throw new Error('施術記録シートが見つかりません');
+      }
 
-    // 区分が送られてこない古いアプリからの保存は「施術」として扱う
-    const status = String(data.status || '').trim() === TREATMENT_STATUS_ABSENT
-      ? TREATMENT_STATUS_ABSENT
-      : TREATMENT_STATUS_DONE;
+      ensureTreatmentColumns_(sheet);
 
-    const row = [
-      data.date || '',
-      data.patientId || '',
-      data.patientName || '',
-      data.staff || '',
-      data.memo || '',
-      data.timestamp || new Date().toISOString(),
-      data.notionSynced || '',
-      status,
-      status === TREATMENT_STATUS_ABSENT ? (data.absenceReason || '') : ''
-    ];
-    
-    sheet.appendRow(row);
-    
-    return { success: true, message: '施術記録を保存しました' };
+      // 送り直しで同じ記録が届いたら、2行目を作らない
+      if (hasSameRecord_(sheet, TREATMENT_TIMESTAMP_COLUMN, data.timestamp, [
+        [TREATMENT_NAME_COLUMN, data.patientName],
+        [TREATMENT_MEMO_COLUMN, data.memo]
+      ])) {
+        return { success: true, duplicate: true, message: '施術記録は保存済みです' };
+      }
+
+      // 区分が送られてこない古いアプリからの保存は「施術」として扱う
+      const status = String(data.status || '').trim() === TREATMENT_STATUS_ABSENT
+        ? TREATMENT_STATUS_ABSENT
+        : TREATMENT_STATUS_DONE;
+
+      const row = [
+        data.date || '',
+        data.patientId || '',
+        data.patientName || '',
+        data.staff || '',
+        data.memo || '',
+        data.timestamp || new Date().toISOString(),
+        data.notionSynced || '',
+        status,
+        status === TREATMENT_STATUS_ABSENT ? (data.absenceReason || '') : ''
+      ];
+
+      sheet.appendRow(row);
+
+      return { success: true, message: '施術記録を保存しました' };
+    });
   } catch (error) {
     return { success: false, error: error.toString() };
   }
@@ -458,6 +537,20 @@ function ensureOperationColumns_(sheet) {
 
 function saveOperationRecord(data) {
   try {
+    return withWriteLock_(function () {
+      return saveOperationRecordLocked_(data);
+    });
+  } catch (error) {
+    return { success: false, error: error.toString() };
+  }
+}
+
+/**
+ * 施術録の書き込み本体。必ず withWriteLock_ の中から呼ぶこと
+ * （追加した行の日付を入れ直すとき「最後の行」を見ているので、
+ *   同時に走ると他の記録の行を書き換えてしまう）。
+ */
+function saveOperationRecordLocked_(data) {
     const sheet = getOrCreateOperationSheet();
 
     const parts = OPERATION_PARTS.filter(function (name) {
@@ -466,6 +559,15 @@ function saveOperationRecord(data) {
     const treatments = ALL_TREATMENTS.filter(function (name) {
       return (data.treatments || []).indexOf(name) !== -1;
     });
+
+    // 送り直しで同じ記録が届いたら、2行目を作らない
+    if (hasSameRecord_(sheet, OPERATION_HEADERS.indexOf('タイムスタンプ') + 1, data.timestamp, [
+      [OPERATION_HEADERS.indexOf('患者名') + 1, data.patientName],
+      [OPERATION_HEADERS.indexOf('部位') + 1, parts.join(',')],
+      [OPERATION_HEADERS.indexOf('内容') + 1, treatments.join(',')]
+    ])) {
+      return { success: true, duplicate: true, message: '施術録は保存済みです' };
+    }
 
     // 部位は必須。施術内容は必須にしない。
     // 選択肢が鍼の手技しかないため、マッサージ同意の患者に選ばせると
@@ -509,9 +611,6 @@ function saveOperationRecord(data) {
     dateCell.setValue(isoDate);
 
     return { success: true, message: '施術録を保存しました' };
-  } catch (error) {
-    return { success: false, error: error.toString() };
-  }
 }
 /**
  * 患者ごとの「直近1回分」をまとめて返す（アプリのカードに出す参考表示用）。
