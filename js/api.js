@@ -1,13 +1,29 @@
 // API通信
 
 /**
+ * サーバー（Apps Script）の返事を待つ上限。
+ * これが無いと、電波が悪くて通信が途中で止まったときに「保存中...」のまま
+ * いつまでも終わらず、アプリを閉じるしかなくなる（2026-12-02 見直し）。
+ */
+const GAS_TIMEOUT_MS = 60000;
+
+/**
  * GAS APIにリクエスト送信
+ *
+ * 失敗したときのエラーには次の印を付ける（保存処理が見分けるため）:
+ *  - serverRejected: サーバーが「保存していない」とはっきり返した。
+ *    （合言葉違い・シートが無い等。そのまま送り直しても結果は同じ）
+ *  - timedOut: 返事が時間内に返らなかった。サーバー側では保存できている
+ *    かもしれないので、その場で何度も送り直さない。
+ * どちらの印も無いエラーは、通信そのものの失敗（圏外・電波が弱い等）。
  */
 async function callGasApi(action, data = {}, apiUrl) {
     const gasUrl = apiUrl || getGasApiUrl();
 
     if (!gasUrl) {
-        throw new Error('GAS APIのURLが設定されていません');
+        const error = new Error('GAS APIのURLが設定されていません');
+        error.serverRejected = true;
+        throw error;
     }
 
     const payload = {
@@ -16,6 +32,9 @@ async function callGasApi(action, data = {}, apiUrl) {
         token: getAppToken()
     };
 
+    const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), GAS_TIMEOUT_MS) : null;
+
     try {
         const response = await fetch(gasUrl, {
             method: 'POST',
@@ -23,7 +42,8 @@ async function callGasApi(action, data = {}, apiUrl) {
             headers: {
                 'Content-Type': 'text/plain;charset=utf-8'
             },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: controller ? controller.signal : undefined
         });
 
         if (!response.ok) {
@@ -33,13 +53,25 @@ async function callGasApi(action, data = {}, apiUrl) {
         const result = await response.json();
 
         if (result.error) {
-            throw new Error(result.error);
+            const error = new Error(result.error);
+            error.serverRejected = true;
+            throw error;
         }
 
         return result;
     } catch (error) {
+        if (error && error.name === 'AbortError') {
+            const timeoutError = new Error(
+                `サーバーの返事が${Math.round(GAS_TIMEOUT_MS / 1000)}秒待っても返りませんでした`);
+            timeoutError.timedOut = true;
+            console.error('GAS API Error:', timeoutError);
+            throw timeoutError;
+        }
+
         console.error('GAS API Error:', error);
         throw error;
+    } finally {
+        if (timer) clearTimeout(timer);
     }
 }
 
@@ -56,6 +88,12 @@ async function callApiWithRetry(apiFunc, maxRetries = 3) {
             lastError = error;
             console.warn(`API call failed (attempt ${i + 1}/${maxRetries}):`, error);
 
+            // サーバーがはっきり断った場合と、返事が返らなかった場合は、
+            // ここで送り直さない（前者は結果が変わらず、後者は二重登録のもとになる）
+            if (error && (error.serverRejected || error.timedOut)) {
+                break;
+            }
+
             if (i < maxRetries - 1) {
                 // 指数バックオフ
                 await new Promise(resolve => setTimeout(resolve, Math.pow(2, i) * 1000));
@@ -66,23 +104,66 @@ async function callApiWithRetry(apiFunc, maxRetries = 3) {
     throw lastError;
 }
 
-// === 施術記録 ===
+// === 記録の書き込みを1件ずつに並べる ===
+//
+// 施術記録・施術録の書き込みを同時に何本も送ると、サーバー側（スプレッドシート）で
+// 行が消えることがあった。実データでは、まとめて保存（2件以上を同時送信）した
+// 131件のうち施術記録9行・施術録16行が、画面では「保存しました」と出たのに
+// シートに残っていなかった。1件ずつ保存した383件では施術記録の欠けは0。
+// そのため、この端末から出る書き込みは必ず1本ずつ順番に送る（2026-12-02）。
 
-async function saveTreatmentRecord(record) {
-    if (!navigator.onLine) {
-        // オフライン時はキューに追加
-        addToOfflineQueue({
-            type: 'treatment',
-            data: record
-        });
-        refreshSyncBadgeSafe();
-        requestBackgroundSync();
-        return { success: true, offline: true };
+let gasWriteChain = Promise.resolve();
+
+function runGasWriteInOrder(task) {
+    const run = gasWriteChain.then(task, task);
+    // 前の書き込みが失敗しても、次の書き込みは止めない
+    gasWriteChain = run.then(() => undefined, () => undefined);
+    return run;
+}
+
+/**
+ * 送れなかった記録を端末に預ける（未送信の記録として残し、自動で送り直す）。
+ * 端末に書き込めなかったときは例外にして、画面の入力を消させない。
+ */
+function keepRecordForResend(type, record) {
+    const stored = addToOfflineQueue({
+        type: type,
+        data: record
+    });
+
+    if (!stored) {
+        throw new Error('端末に記録を預けられませんでした（端末の空き容量を確認してください）');
     }
 
-    return await callApiWithRetry(() =>
-        callGasApi('saveTreatment', record)
-    );
+    refreshSyncBadgeSafe();
+    requestBackgroundSync();
+    return { success: true, offline: true };
+}
+
+// === 施術記録 ===
+
+/**
+ * 施術記録を保存する。
+ *  - 圏外：端末に預ける（今まで通り）
+ *  - 通信の失敗・時間切れ：端末に預けて自動で送り直す
+ *    （今までは画面に3秒エラーが出るだけで、気づかないと送られないままだった）
+ *  - サーバーがはっきり断った：例外にする（画面に入力を残して理由を出す）
+ */
+async function saveTreatmentRecord(record) {
+    if (!navigator.onLine) {
+        return keepRecordForResend('treatment', record);
+    }
+
+    try {
+        return await runGasWriteInOrder(() =>
+            callApiWithRetry(() => callGasApi('saveTreatment', record))
+        );
+    } catch (error) {
+        if (error && error.serverRejected) throw error;
+
+        console.warn('Save treatment failed, kept for resend:', error);
+        return keepRecordForResend('treatment', record);
+    }
 }
 
 async function getTreatmentRecords(filters = {}) {
@@ -107,21 +188,25 @@ async function fetchLatestRecords(patients) {
 
 // === 施術録（療養費の保険記録） ===
 
+/**
+ * 施術録を保存する。
+ * 施術録は施術記録を保存した後に送るので、ここで失敗すると画面にはもう入力が
+ * 残っていない。そのため失敗の種類を問わず端末に預け、自動で送り直す
+ * （今までは「もう一度入力してください」と3秒出るだけで、そのまま欠けていた）。
+ */
 async function saveOperationRecord(record) {
     if (!navigator.onLine) {
-        // オフライン時はキューに追加
-        addToOfflineQueue({
-            type: 'operation',
-            data: record
-        });
-        refreshSyncBadgeSafe();
-        requestBackgroundSync();
-        return { success: true, offline: true };
+        return keepRecordForResend('operation', record);
     }
 
-    return await callApiWithRetry(() =>
-        callGasApi('saveOperation', record)
-    );
+    try {
+        return await runGasWriteInOrder(() =>
+            callApiWithRetry(() => callGasApi('saveOperation', record))
+        );
+    } catch (error) {
+        console.warn('Save operation failed, kept for resend:', error);
+        return keepRecordForResend('operation', record);
+    }
 }
 
 /**
@@ -809,25 +894,33 @@ async function syncOfflineQueue() {
     let syncedCount = 0;
     const failedItems = [];
 
-    for (const item of queue) {
-        try {
-            if (item.type === 'treatment') {
-                await callApiWithRetry(() => callGasApi('saveTreatment', item.data), 2);
-            } else if (item.type === 'sales') {
-                await callApiWithRetry(() => callGasApi('saveSales', item.data), 2);
-            } else if (item.type === 'operation') {
-                await callApiWithRetry(() => callGasApi('saveOperation', item.data), 2);
-            }
+    try {
+        for (const item of queue) {
+            try {
+                // 画面からの保存と同時に走らないよう、同じ順番待ちの列に並べる
+                if (item.type === 'treatment') {
+                    await runGasWriteInOrder(() =>
+                        callApiWithRetry(() => callGasApi('saveTreatment', item.data), 2));
+                } else if (item.type === 'sales') {
+                    await runGasWriteInOrder(() =>
+                        callApiWithRetry(() => callGasApi('saveSales', item.data), 2));
+                } else if (item.type === 'operation') {
+                    await runGasWriteInOrder(() =>
+                        callApiWithRetry(() => callGasApi('saveOperation', item.data), 2));
+                }
 
-            removeFromOfflineQueue(item.id);
-            syncedCount++;
-        } catch (error) {
-            console.error('Failed to sync item:', item, error);
-            failedItems.push(item);
+                removeFromOfflineQueue(item.id);
+                syncedCount++;
+            } catch (error) {
+                console.error('Failed to sync item:', item, error);
+                failedItems.push(item);
+            }
         }
+    } finally {
+        // 途中で想定外の例外が出ても、次回の同期が止まったままにならないようにする
+        isSyncingQueue = false;
     }
 
-    isSyncingQueue = false;
     refreshSyncBadgeSafe();
 
     return {
