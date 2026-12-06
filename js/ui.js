@@ -369,9 +369,13 @@ function initTreatmentScreen() {
 }
 
 // 記録入力画面のための取り直し。開くたびに毎回は通信しない（数分に1回まで）
+// 起動時・スケジュール画面・記録閲覧の画面もここを通す（2026-12-07）。
+// 取り直しの最中に重ねて呼ばれたら、走っている1回に相乗りする（二重に問い合わせない）
 const TREATMENT_MASTER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 let treatmentMastersRefreshedAt = 0;
 let treatmentMastersRefreshing = null;
+// 直近の取り直しで訪問予定まで取れたか（スケジュール画面の「最新を取得できませんでした」に使う）
+let visitPlansRefreshedOk = false;
 
 /**
  * 患者リスト→訪問予定の順に裏で取り直し、取れたら入力中のカードの
@@ -398,19 +402,23 @@ function refreshTreatmentMastersInBackground(force) {
             console.warn('Background refresh of patients failed:', error);
         }
 
+        let plansOk = false;
         try {
             if (getNotionVisitPlanDb()) {
                 await fetchVisitPlansFromNotion();
                 saveVisitPlansFetchedAt(getTimestamp());
                 refreshed = true;
+                plansOk = true;
             }
         } catch (error) {
             console.warn('Background refresh of visit plans failed:', error);
         }
+        visitPlansRefreshedOk = plansOk;
 
         if (refreshed) {
             treatmentMastersRefreshedAt = Date.now();
             refreshTreatmentPatientSelects();
+            refreshViewPatientFilter();
         }
         return refreshed;
     })();
@@ -1620,13 +1628,16 @@ async function refreshVisitPlansInBackground() {
         return;
     }
 
-    try {
-        await fetchVisitPlansFromNotion();
-        saveVisitPlansFetchedAt(getTimestamp());
+    // 訪問予定だけを取り直していたため、後から足された患者が患者リストの控えに
+    // 入らず、予定には出るのに選択肢・絞り込みに出なかった（2026-12-07）。
+    // 患者リスト→訪問予定の順に取り直す（この画面は開くたびに毎回）
+    visitPlansRefreshedOk = false;
+    await refreshTreatmentMastersInBackground(true);
+
+    if (visitPlansRefreshedOk) {
         renderScheduleScreen();
-    } catch (error) {
+    } else {
         // 圏外や通信断。キャッシュで表示できているので画面は触らない
-        console.warn('Background refresh of visit plans failed:', error);
         renderScheduleFreshness(true);
     }
 }
@@ -2309,6 +2320,10 @@ function initViewScreen() {
     populateViewPatientFilter();
     populateViewStaffFilter();
     showViewTab('treatment');
+
+    // 患者リストと訪問予定を裏で取り直し、取れたら患者の絞り込みを作り直す。
+    // 控えしか見ていなかったため、後から足された患者が絞り込みに出なかった（2026-12-07）
+    refreshTreatmentMastersInBackground(false);
 }
 
 /**
@@ -2327,6 +2342,35 @@ function populateViewPatientFilter() {
         option.textContent = p.name;
         filterSelect.appendChild(option);
     });
+}
+
+/**
+ * 患者リストを取り直したあと、患者フィルタの選択肢を作り直す。
+ * 選んである患者はそのまま残す。中身が変わっていなければ触らない。
+ */
+function refreshViewPatientFilter() {
+    const filterSelect = document.getElementById('filter-treatment-patient');
+    if (!filterSelect) return;
+
+    const names = filterByMyPatients(getPatients(), p => p.name).map(p => p.name);
+    const shown = Array.prototype.slice.call(filterSelect.options, 1).map(option => option.value);
+    if (names.length === shown.length && names.every((name, i) => name === shown[i])) return;
+
+    const current = filterSelect.value;
+    populateViewPatientFilter();
+
+    if (current && current !== 'all') {
+        // 選んであった患者が新しい一覧に無くても、選択は消さない
+        const stillThere = Array.prototype.some.call(
+            filterSelect.options, option => option.value === current);
+        if (!stillThere) {
+            const option = document.createElement('option');
+            option.value = current;
+            option.textContent = current;
+            filterSelect.appendChild(option);
+        }
+        filterSelect.value = current;
+    }
 }
 
 /**

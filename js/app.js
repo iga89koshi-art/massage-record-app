@@ -61,15 +61,17 @@ async function loadInitialData() {
             fetchStaffFromGas().catch(e => console.warn('Staff background refresh failed:', e));
         }
 
-        // 患者データを取得（キャッシュがない場合）
+        // 患者データを取得
         const patients = getPatients();
-        if (patients.length === 0) {
-            console.log('No patient cache found');
-            // Notion APIの設定があれば取得を試みる
-            if (getNotionApiKey() && getNotionPatientDb()) {
-                console.log('Fetching patients from Notion...');
-                await fetchPatientsFromNotion();
-            }
+        if (patients.length === 0 && getNotionApiKey() && getNotionPatientDb()) {
+            // 控え（キャッシュ）が空のときは、今までどおり取れるまで待つ
+            console.log('No patient cache found. Fetching patients from Notion...');
+            await fetchPatientsFromNotion();
+        } else {
+            // 控えがあっても、起動のたびに患者リスト→訪問予定を裏で取り直す（起動を待たせない）。
+            // 控えが空のときしか取りに行かなかったため、後から Notion に足した患者が
+            // 予定には出るのに選択肢・絞り込みに出ない端末があった（2026-12-07）
+            refreshTreatmentMastersInBackground(true);
         }
     } catch (error) {
         console.error('Failed to load initial data:', error);
